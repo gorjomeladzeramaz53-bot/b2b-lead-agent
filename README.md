@@ -60,3 +60,6 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 cd 'c:\Users\user\Desktop\b2b_lead_agent'
 python -m pytest tests/ -v
 ```
+## Live Demo
+- Web Dashboard: https://b2b-lead-agent-vbdf.onrender.com
+- API Docs (Swagger): https://b2b-lead-agent-vbdf.onrender.com/docs
