@@ -23,3 +23,10 @@ class Lead(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
     reports = relationship("AnalysisReport", back_populates="lead")
+
+    @property
+    def score_reason(self) -> str:
+        """Human-readable breakdown of how lead_score was computed (not persisted)."""
+        from app.crud.lead import format_score_reason
+
+        return format_score_reason(self)

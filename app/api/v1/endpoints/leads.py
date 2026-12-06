@@ -1,5 +1,6 @@
 import csv
 import io
+from datetime import datetime, timezone
 from typing import Iterable
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,8 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.crud import lead as crud_lead
+from app.crud import analysis_report as crud_report
+from app.models.analysis_report import AnalysisReport
 from app.models.lead import Lead
 from app.schemas.lead import LeadCreate, LeadUpdate, LeadRead
+from app.schemas.outreach import OutreachDraftCreate, OutreachDraftRead
+from app.services.outreach import generate_outreach_draft
 from app.services.scraper import extract_company_info
 
 router = APIRouter()
@@ -114,6 +119,60 @@ def score_lead(lead_id: int, db: Session = Depends(get_db)):
     if not obj:
         raise HTTPException(status_code=404, detail="Lead not found")
     return obj
+
+
+@router.post("/{lead_id}/outreach-draft", response_model=OutreachDraftRead)
+def create_outreach_draft(
+    lead_id: int,
+    draft_in: OutreachDraftCreate = OutreachDraftCreate(),
+    db: Session = Depends(get_db),
+):
+    """Generate a personalized B2B outreach email draft (subject + body).
+
+    The draft is personalized with the lead's details and, when a SWOT report
+    (and its linked competitor) is available, references relevant competitor
+    insights. No email is sent automatically.
+    """
+    lead = crud_lead.get(db, lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+
+    report = None
+    if draft_in.report_id is not None:
+        report = crud_report.get(db, draft_in.report_id)
+        if not report:
+            raise HTTPException(status_code=404, detail="Report not found")
+    elif draft_in.competitor_id is not None:
+        report = (
+            db.query(AnalysisReport)
+            .filter(
+                AnalysisReport.competitor_id == draft_in.competitor_id,
+                AnalysisReport.report_type == "swot",
+            )
+            .order_by(AnalysisReport.created_at.desc())
+            .first()
+        )
+    else:
+        report = (
+            db.query(AnalysisReport)
+            .filter(
+                AnalysisReport.lead_id == lead_id,
+                AnalysisReport.report_type == "swot",
+            )
+            .order_by(AnalysisReport.created_at.desc())
+            .first()
+        )
+
+    draft = generate_outreach_draft(lead, report)
+
+    return OutreachDraftRead(
+        subject=draft["subject"],
+        body=draft["body"],
+        lead_id=lead.id,
+        report_id=report.id if report else None,
+        competitor_id=draft_in.competitor_id,
+        generated_at=datetime.now(timezone.utc),
+    )
 
 
 @router.post("/scrape")

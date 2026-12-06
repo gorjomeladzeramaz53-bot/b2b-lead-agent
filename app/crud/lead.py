@@ -66,4 +66,34 @@ def compute_lead_score(lead: Lead) -> int:
     return min(score, 100)
 
 
+def compute_score_breakdown(lead: Lead) -> list[dict[str, object]]:
+    """Return per-factor scoring details for a lead.
+
+    Each entry: {"factor": str, "present": bool, "points": int}.
+    """
+    factors = [
+        ("Company name", bool(lead.company_name), 5),
+        ("Website", bool(lead.website), 20),
+        ("Email", bool(lead.email), 25),
+        ("Phone", bool(lead.phone), 15),
+        ("Industry", bool(lead.industry), 15),
+        ("Source URL", bool(lead.source_url), 10),
+        ("Address", bool(lead.address), 10),
+    ]
+    return [
+        {"factor": name, "present": present, "points": points if present else 0}
+        for name, present, points in factors
+    ]
+
+
+def format_score_reason(lead: Lead) -> str:
+    """Human-readable explanation of how a lead's score was computed."""
+    breakdown = compute_score_breakdown(lead)
+    total = compute_lead_score(lead)
+    present = [f"{b['factor']} (+{b['points']})" for b in breakdown if b["present"]]
+    if not present:
+        return f"Score {total}: no positive scoring factors populated."
+    return f"Score {total}: " + ", ".join(present) + "."
+
+
 crud_lead = CRUDLead()

@@ -27,5 +27,6 @@ class LeadRead(LeadBase):
     id: int
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    score_reason: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
