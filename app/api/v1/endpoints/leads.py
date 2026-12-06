@@ -3,7 +3,7 @@ import io
 from datetime import datetime, timezone
 from typing import Iterable
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -90,6 +90,87 @@ def export_leads(
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="leads.csv"'},
     )
+
+
+@router.post("/import")
+async def import_leads_csv(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Import leads from a CSV file.
+
+    Accepted columns: company/company_name (required), website, email, phone,
+    status, score. Missing optional columns use defaults. Invalid rows are
+    skipped and reported; valid rows are still imported.
+    """
+    raw = await file.read()
+    if not raw:
+        return {"imported": 0, "skipped": 0, "errors": []}
+
+    text = raw.decode("utf-8-sig")  # strip UTF-8 BOM if present
+    reader = csv.DictReader(io.StringIO(text))
+
+    imported = 0
+    skipped = 0
+    errors: list[dict[str, object]] = []
+
+    for idx, row in enumerate(reader, start=2):  # header is line 1
+        # Normalize header names (strip + lowercase).
+        norm: dict[str, str] = {}
+        for key, value in row.items():
+            if key is None:
+                continue
+            nkey = key.strip().lower()
+            norm[nkey] = (value or "").strip()
+
+        # Skip fully empty rows.
+        if not any(norm.values()):
+            skipped += 1
+            continue
+
+        company_name = norm.get("company_name") or norm.get("company")
+        if not company_name:
+            skipped += 1
+            errors.append({"row": idx, "reason": "missing company_name/company"})
+            continue
+
+        website = norm.get("website") or None
+        email = norm.get("email") or None
+        phone = norm.get("phone") or None
+        status = norm.get("status") or "new"
+
+        score_raw = norm.get("score") or "0"
+        try:
+            score = int(float(score_raw)) if score_raw else 0
+        except (TypeError, ValueError):
+            score = 0
+
+        try:
+            lead_in = LeadCreate(
+                company_name=company_name,
+                website=website,
+                email=email,
+                phone=phone,
+                status=status,
+                lead_score=score,
+            )
+        except Exception as exc:  # pydantic validation (e.g. bad email)
+            skipped += 1
+            errors.append({"row": idx, "reason": str(exc)})
+            continue
+
+        try:
+            crud_lead.create(db, lead_in)
+            imported += 1
+        except Exception as exc:  # db-level failure
+            skipped += 1
+            errors.append({"row": idx, "reason": str(exc)})
+
+    return {
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors,
+    }
 
 
 @router.get("/{lead_id}", response_model=LeadRead)

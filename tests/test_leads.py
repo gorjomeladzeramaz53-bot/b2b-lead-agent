@@ -1,4 +1,4 @@
-import csv
+﻿import csv
 import io
 
 from fastapi.testclient import TestClient
@@ -208,3 +208,98 @@ def test_outreach_draft_with_swot(client: TestClient):
     assert data["body"]
     # SWOT/competitor insights should be reflected in the draft
     assert "Rival Co" in data["body"] or "Widget" in data["body"]
+
+
+# --- CSV import tests ---
+
+def _make_csv(rows: list[dict[str, str]], bom: bool = False) -> bytes:
+    import io as _io
+    buf = _io.StringIO()
+    if rows:
+        # Union of all keys so rows with differing columns still write a valid CSV.
+        fieldnames = []
+        for row in rows:
+            for k in row:
+                if k not in fieldnames:
+                    fieldnames.append(k)
+        writer = csv.DictWriter(buf, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    data = buf.getvalue()
+    return ("\ufeff" + data).encode("utf-8") if bom else data.encode("utf-8")
+
+
+def test_import_leads_csv(client: TestClient):
+    content = _make_csv([
+        {"company": "Import Co A", "website": "https://a.com", "email": "a@a.com", "phone": "111", "status": "new", "score": "10"},
+        {"company_name": "Import Co B", "website": "https://b.com", "email": "b@b.com", "status": "contacted"},
+    ])
+    response = client.post(
+        "/api/v1/leads/import",
+        files={"file": ("leads.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["imported"] == 2
+    assert data["skipped"] == 0
+    assert data["errors"] == []
+
+    # Verify leads were actually created.
+    list_resp = client.get("/api/v1/leads/")
+    companies = [l["company_name"] for l in list_resp.json()]
+    assert "Import Co A" in companies
+    assert "Import Co B" in companies
+
+
+def test_import_leads_csv_missing_optional_columns(client: TestClient):
+    content = _make_csv([
+        {"company_name": "Minimal Co"},
+        {"company": "Also Minimal"},
+    ])
+    response = client.post(
+        "/api/v1/leads/import",
+        files={"file": ("leads.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["imported"] == 2
+    assert data["skipped"] == 0
+
+
+def test_import_leads_csv_utf8_bom(client: TestClient):
+    geo_name = "Tbilisi Tech LLC"
+    content = _make_csv([
+        {"company_name": geo_name, "email": "geo@example.com"},
+    ], bom=True)
+    response = client.post(
+        "/api/v1/leads/import",
+        files={"file": ("leads.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["imported"] == 1, data
+
+    list_resp = client.get("/api/v1/leads/")
+    companies = [l["company_name"] for l in list_resp.json()]
+    assert geo_name in companies
+
+
+def test_import_leads_csv_skips_invalid_rows(client: TestClient):
+    content = _make_csv([
+        {"company_name": "Valid Co", "email": "ok@example.com"},
+        {},  # fully empty row -> skipped
+        {"company_name": "", "email": "blank@example.com"},  # missing company -> skipped + error
+        {"company_name": "Bad Email Co", "email": "not-an-email"},  # invalid email -> skipped + error
+    ])
+    response = client.post(
+        "/api/v1/leads/import",
+        files={"file": ("leads.csv", content, "text/csv")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["imported"] == 1, data
+    assert data["skipped"] >= 2  # empty row + missing company + bad email
+    assert len(data["errors"]) == 2  # missing company + bad email
+    reasons = [e["reason"] for e in data["errors"]]
+    assert any("missing company_name/company" in r for r in reasons)
+    assert any("email" in r.lower() for r in reasons)
