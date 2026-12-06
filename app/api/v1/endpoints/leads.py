@@ -1,13 +1,21 @@
+import csv
+import io
+from typing import Iterable
+
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.crud import lead as crud_lead
+from app.models.lead import Lead
 from app.schemas.lead import LeadCreate, LeadUpdate, LeadRead
 from app.services.scraper import extract_company_info
-from app.services.report_generator import export_to_csv
 
 router = APIRouter()
+
+EXPORT_FIELDNAMES = ["id", "company", "website", "email", "phone", "status", "score", "created_at"]
 
 
 @router.get("/", response_model=list[LeadRead])
@@ -18,6 +26,65 @@ def list_leads(skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
 @router.post("/", response_model=LeadRead)
 def create_lead(lead_in: LeadCreate, db: Session = Depends(get_db)):
     return crud_lead.create(db, lead_in)
+
+
+@router.get("/export")
+def export_leads(
+    db: Session = Depends(get_db),
+    status: str | None = None,
+    search: str | None = None,
+    q: str | None = None,
+):
+    """Export leads as CSV. Supports optional `status` and `search`/`q` filters."""
+    query = db.query(Lead)
+    if status:
+        query = query.filter(Lead.status == status)
+    term = search or q
+    if term:
+        like = f"%{term.strip()}%"
+        query = query.filter(
+            or_(
+                Lead.company_name.ilike(like),
+                Lead.website.ilike(like),
+                Lead.email.ilike(like),
+                Lead.phone.ilike(like),
+            )
+        )
+    leads = query.order_by(Lead.id.asc()).all()
+
+    def iter_csv() -> Iterable[str]:
+        # UTF-8 BOM so Excel opens Georgian/UTF-8 text cleanly (utf-8-sig).
+        yield "\ufeff"
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=EXPORT_FIELDNAMES)
+        writer.writeheader()
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+        for lead in leads:
+            writer.writerow(
+                {
+                    "id": lead.id,
+                    "company": lead.company_name,
+                    "website": lead.website or "",
+                    "email": lead.email or "",
+                    "phone": lead.phone or "",
+                    "status": lead.status,
+                    "score": lead.lead_score,
+                    "created_at": lead.created_at.isoformat()
+                    if lead.created_at
+                    else "",
+                }
+            )
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+
+    return StreamingResponse(
+        iter_csv(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="leads.csv"'},
+    )
 
 
 @router.get("/{lead_id}", response_model=LeadRead)
@@ -65,12 +132,3 @@ def scrape_lead(url: str, db: Session = Depends(get_db)):
         lead_obj = crud_lead.create(db, lead_in)
         created = True
     return {"scraped": info, "created": created, "lead": lead_obj}
-
-
-@router.get("/export")
-def export_leads(db: Session = Depends(get_db)):
-    leads = crud_lead.get_multi(db)
-    rows = [LeadRead.model_validate(l).model_dump() for l in leads]
-    filename = "leads_export.csv"
-    export_to_csv(rows, filename)
-    return {"file": filename, "count": len(rows)}
